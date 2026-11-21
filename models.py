@@ -1,32 +1,36 @@
-from pydantic import BaseModel
-from typing import Optional
 from datetime import datetime
+from typing import Literal
+from pydantic import BaseModel, Field
 
-# Class List 6/11/26
 
-class User(BaseModel):
-    id : int
-    username : str
-    firstname : str
-    lastname : str
-    password : str 
-    role : str
+class ProductCreate(BaseModel):
+    id: int = Field(gt=0)
+    name: str = Field(min_length=2, max_length=120)
 
-class Supplier(BaseModel):
-    id : str
-    name : str
 
-class Product(BaseModel):
-    id : int
-    name : str 
+class SupplierCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=50)
+    name: str = Field(min_length=2, max_length=120)
 
-class Record(BaseModel):
-    id: Optional[int] = None
+
+class UserCreate(BaseModel):
+    firstname: str = Field(min_length=1, max_length=80)
+    lastname: str = Field(min_length=1, max_length=80)
+    username: str = Field(min_length=3, max_length=80)
+    password: str = Field(min_length=8, max_length=128)
+    role: Literal["ADMIN", "OPERATOR"] = "OPERATOR"
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class FirstWeightRequest(BaseModel):
     supplier_id: str
     product_id: int
-    gross_weight: Optional[float] = None
-    tare_weight: float
-    net_weight: Optional[float] = None
-    date_time: Optional[datetime] = None
-    ticket_number: Optional[str] = None
-    status: Optional[str] = "PENDING"
+    tare_weight: float = Field(ge=0)
+
+
+class SecondWeightRequest(BaseModel):
+    gross_weight: float = Field(gt=0)
