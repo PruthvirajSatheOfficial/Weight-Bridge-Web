@@ -1,206 +1,576 @@
-from fastapi import Depends, FastAPI, HTTPException, APIRouter, status
-from database import get_db , products, users, suppliers, records
-from models import Product, User, Record, Supplier
+from datetime import datetime, timezone
+from uuid import uuid4
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, insert, update, delete, func
+from sqlalchemy.exc import IntegrityError
+
+from database import (
+    get_db,
+    products,
+    suppliers,
+    users,
+    records,
+)
+from models import (
+    ProductCreate,
+    SupplierCreate,
+    UserCreate,
+    LoginRequest,
+    FirstWeightRequest,
+    SecondWeightRequest,
+)
+from security.authentication import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    require_admin,
+)
 
 router = APIRouter()
 
+
+def public_user(user):
+    return {
+        "id": user["id"],
+        "firstname": user["f_name"],
+        "lastname": user["l_name"],
+        "username": user["username"],
+        "role": user["role"],
+    }
+
+
+def handle_integrity_error(connection, detail):
+    connection.rollback()
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=detail,
+    )
+
+
 @router.get("/")
-def base():
-    return ("Message : Welcome To Weigh Bridge")
+def home():
+    return {
+        "message": "Welcome to Weight Bridge Management System",
+        "docs": "/docs",
+    }
 
-@router.post("/add_product")
-def add_product(product: Product, conn = Depends(get_db)):
-    id = product.id
-    name = product.name
-    try:
-        query = products.insert().values(id=id, name=name)
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Product {product.name} added successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while adding product: {str(e)}"}
 
-@router.get("/get_products")
-def get_products(conn = Depends(get_db)):
-    try:
-        query = products.select()
-        result = conn.execute(query)
-        products_list = [{"id": row.id, "name": row.name} for row in result]
-        return {"products": products_list}
-    except Exception as e:
-        return {"Message": f"Error occurred while fetching products: {str(e)}"}
+@router.get("/health")
+def health():
+    return {"status": "healthy"}
 
-@router.delete("/delete_product/{product_id}")
-def delete_product(product_id: int, conn = Depends(get_db)):
-    try:
-        query = products.delete().where(products.c.id == product_id)
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Product with ID {product_id} deleted successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while deleting product: {str(e)}"}
 
-@router.post('/user/add_user')
-def add_user(user: User, conn = Depends(get_db)):
-    try:
-        query = users.insert().values(
-            f_name=user.firstname,
-            l_name=user.lastname,
-            username=user.username,
-            password=user.password,
-            role=user.role
+@router.post("/auth/login")
+def login(data: LoginRequest, connection=Depends(get_db)):
+    user = connection.execute(
+        select(users).where(
+            users.c.username == data.username
         )
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"User {user.username} added successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while adding user: {str(e)}"}
+    ).mappings().first()
 
-@router.get('/user/get_users')
-def get_users(conn = Depends(get_db)):
-    try:
-        query = users.select()
-        result = conn.execute(query)
-        users_list = [{"id": row.id, "firstname": row.f_name, "lastname": row.l_name, "username": row.username, "role": row.role} for row in result]
-        return {"users": users_list}
-    except Exception as e:
-        return {"Message": f"Error occurred while fetching users: {str(e)}"}
-
-@router.delete('/user/delete_user/{user_id}')
-def delete_user(user_id: int, conn = Depends(get_db)):
-    try:
-        query = users.delete().where(users.c.id == user_id)
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"User with ID {user_id} deleted successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while deleting user: {str(e)}"}
-
-@router.post('/user/update_user/{user_id}')
-def update_user(user_id: int, user: User, conn = Depends(get_db)):
-    try:
-        query = users.update().where(users.c.id == user_id).values(
-            f_name=user.firstname,
-            l_name=user.lastname,
-            username=user.username,
-            password=user.password,
-            role=user.role
+    if user is None or not verify_password(
+        data.password,
+        user["password"],
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password",
         )
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"User with ID {user_id} updated successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while updating user: {str(e)}"}
 
-@router.post('/user/login')
-def login(username: str, password: str, conn = Depends(get_db)):
+    token = create_access_token(
+        user["id"],
+        user["role"],
+    )
+
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": public_user(user),
+    }
+
+
+@router.get("/auth/me")
+def get_me(current_user=Depends(get_current_user)):
+    return public_user(current_user)
+
+
+@router.post(
+    "/users",
+    status_code=status.HTTP_201_CREATED,
+)
+def create_user(
+    data: UserCreate,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
     try:
-        query = users.select().where(users.c.username == username).where(users.c.password == password)
-        result = conn.execute(query).fetchone()
-        if result:
-            return {"Message": "Login successful", "user": {"id": result.id, "firstname": result.f_name, "lastname": result.l_name, "username": result.username, "role": result.role}}
-        else:
-            return {"Message": "Invalid username or password"}
-    except Exception as e:
-        return {"Message": f"Error occurred during login: {str(e)}"}
-
-
-@router.post('/supplier/add_supplier')
-def add_supplier(supplier: Supplier, conn = Depends(get_db)):
-    try:
-        query = suppliers.insert().values(
-            id=supplier.id,
-            name=supplier.name
-        )
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Supplier {supplier.name} added successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while adding supplier: {str(e)}"}
-
-@router.get('/supplier/get_suppliers')
-def get_suppliers(conn = Depends(get_db)):
-    try:
-        query = suppliers.select()
-        result = conn.execute(query)
-        suppliers_list = [{"id": row.id, "name": row.name} for row in result]
-        return {"suppliers": suppliers_list}
-    except Exception as e:
-        return {"Message": f"Error occurred while fetching suppliers: {str(e)}"}
-
-@router.delete('/supplier/delete_supplier/{supplier_id}')
-def delete_supplier(supplier_id: str, conn = Depends(get_db)):
-    try:
-        query = suppliers.delete().where(suppliers.c.id == supplier_id)
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Supplier with ID {supplier_id} deleted successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while deleting supplier: {str(e)}"}
-
-@router.post('/supplier/update_supplier/{supplier_id}')
-def update_supplier(supplier_id: str, supplier: Supplier, conn = Depends(get_db)):
-    try:
-        query = suppliers.update().where(suppliers.c.id == supplier_id).values(
-            name=supplier.name
-        )
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Supplier with ID {supplier_id} updated successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while updating supplier: {str(e)}"}
-
-
-@router.post('/record/first_weight')
-def add_first_weight(record: Record, conn = Depends(get_db)):
-    try:
-        query = records.insert().values(
-            supplier_id=record.supplier_id,
-            product_id=record.product_id,
-            gross_weight=record.gross_weight,
-            tare_weight=record.tare_weight,
-            net_weight=record.net_weight,
-            date_time=record.date_time,
-            ticket_number=record.ticket_number,
-            status=record.status
-        )
-        conn.execute(query)
-        conn.commit()
-        return {"Message": f"Record with ticket number {record.ticket_number} added successfully!"}
-    except Exception as e:
-        return {"Message": f"Error occurred while adding record: {str(e)}"}
-
-@router.put('/record/second_weight/{ticket_number}')
-def update_second_weight(record: Record, ticket_number: str, conn = Depends(get_db)):
-    try:
-        query = records.select().where(records.c.ticket_number == ticket_number)
-        result = conn.execute(query).fetchone()
-
-        if result is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Ticket number '{ticket_number}' not found."
+        result = connection.execute(
+            insert(users).values(
+                f_name=data.firstname,
+                l_name=data.lastname,
+                username=data.username,
+                password=hash_password(data.password),
+                role=data.role,
             )
+        )
 
-        existing_record = dict(result._mapping)
-        tare_weight = existing_record['tare_weight']
+        connection.commit()
 
-        if tare_weight is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Initial tare weight is missing for this ticket."
+        user = connection.execute(
+            select(users).where(
+                users.c.id == result.inserted_primary_key[0]
             )
+        ).mappings().one()
 
-        gross_weight = record.gross_weight
-        net_weight = gross_weight - tare_weight
-        update_query = records.update().where(records.c.ticket_number == ticket_number).values(
-            gross_weight=gross_weight,
+        return public_user(user)
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "Username already exists",
+        )
+
+
+@router.get("/users")
+def list_users(
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    result = connection.execute(
+        select(users)
+    ).mappings().all()
+
+    return {
+        "users": [public_user(user) for user in result]
+    }
+
+
+@router.delete("/users/{user_id}")
+def delete_user(
+    user_id: int,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    if user_id == admin["id"]:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot delete your own account",
+        )
+
+    result = connection.execute(
+        delete(users).where(users.c.id == user_id)
+    )
+
+    if result.rowcount == 0:
+        raise HTTPException(404, "User not found")
+
+    connection.commit()
+
+    return {"message": "User deleted successfully"}
+
+
+@router.post(
+    "/products",
+    status_code=status.HTTP_201_CREATED,
+)
+def add_product(
+    data: ProductCreate,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    try:
+        connection.execute(
+            insert(products).values(
+                id=data.id,
+                name=data.name,
+            )
+        )
+        connection.commit()
+
+        return {
+            "message": "Product created successfully",
+            "product": data.model_dump(),
+        }
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "Product ID or name already exists",
+        )
+
+
+@router.get("/products")
+def get_products(
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    result = connection.execute(
+        select(products).order_by(products.c.id)
+    ).mappings().all()
+
+    return {"products": [dict(row) for row in result]}
+
+
+@router.put("/products/{product_id}")
+def update_product(
+    product_id: int,
+    data: ProductCreate,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    if product_id != data.id:
+        raise HTTPException(
+            400,
+            "The product ID in the URL and body must match",
+        )
+
+    result = connection.execute(
+        update(products)
+        .where(products.c.id == product_id)
+        .values(name=data.name)
+    )
+
+    if result.rowcount == 0:
+        raise HTTPException(404, "Product not found")
+
+    try:
+        connection.commit()
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "Product name already exists",
+        )
+
+    return {"message": "Product updated successfully"}
+
+
+@router.delete("/products/{product_id}")
+def delete_product(
+    product_id: int,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    try:
+        result = connection.execute(
+            delete(products).where(
+                products.c.id == product_id
+            )
+        )
+
+        if result.rowcount == 0:
+            raise HTTPException(404, "Product not found")
+
+        connection.commit()
+
+        return {"message": "Product deleted successfully"}
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "This product is already used in weighment records",
+        )
+
+
+# --------------------------------------------------
+# SUPPLIERS
+# --------------------------------------------------
+
+@router.post(
+    "/suppliers",
+    status_code=status.HTTP_201_CREATED,
+)
+def add_supplier(
+    data: SupplierCreate,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    try:
+        connection.execute(
+            insert(suppliers).values(
+                id=data.id,
+                name=data.name,
+            )
+        )
+        connection.commit()
+
+        return {
+            "message": "Supplier created successfully",
+            "supplier": data.model_dump(),
+        }
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "Supplier ID already exists",
+        )
+
+
+@router.get("/suppliers")
+def get_suppliers(
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    result = connection.execute(
+        select(suppliers).order_by(suppliers.c.name)
+    ).mappings().all()
+
+    return {"suppliers": [dict(row) for row in result]}
+
+
+@router.put("/suppliers/{supplier_id}")
+def update_supplier(
+    supplier_id: str,
+    data: SupplierCreate,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    if supplier_id != data.id:
+        raise HTTPException(
+            400,
+            "The supplier ID in the URL and body must match",
+        )
+
+    result = connection.execute(
+        update(suppliers)
+        .where(suppliers.c.id == supplier_id)
+        .values(name=data.name)
+    )
+
+    if result.rowcount == 0:
+        raise HTTPException(404, "Supplier not found")
+
+    connection.commit()
+
+    return {"message": "Supplier updated successfully"}
+
+
+@router.delete("/suppliers/{supplier_id}")
+def delete_supplier(
+    supplier_id: str,
+    connection=Depends(get_db),
+    admin=Depends(require_admin),
+):
+    try:
+        result = connection.execute(
+            delete(suppliers).where(
+                suppliers.c.id == supplier_id
+            )
+        )
+
+        if result.rowcount == 0:
+            raise HTTPException(404, "Supplier not found")
+
+        connection.commit()
+
+        return {"message": "Supplier deleted successfully"}
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "This supplier is already used in weighment records",
+        )
+
+
+@router.post(
+    "/records/first-weight",
+    status_code=status.HTTP_201_CREATED,
+)
+def first_weight(
+    data: FirstWeightRequest,
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    product = connection.execute(
+        select(products.c.id).where(
+            products.c.id == data.product_id
+        )
+    ).first()
+
+    supplier = connection.execute(
+        select(suppliers.c.id).where(
+            suppliers.c.id == data.supplier_id
+        )
+    ).first()
+
+    if product is None:
+        raise HTTPException(404, "Product not found")
+
+    if supplier is None:
+        raise HTTPException(404, "Supplier not found")
+
+    ticket_number = (
+        "WB-" + datetime.now(timezone.utc).strftime("%Y%m%d")
+        + "-" + uuid4().hex[:8].upper()
+    )
+
+    try:
+        result = connection.execute(
+            insert(records).values(
+                product_id=data.product_id,
+                supplier_id=data.supplier_id,
+                tare_weight=data.tare_weight,
+                gross_weight=None,
+                net_weight=None,
+                date_time=datetime.now(timezone.utc),
+                ticket_number=ticket_number,
+                status="PENDING",
+            )
+        )
+
+        connection.commit()
+
+        record_id = result.inserted_primary_key[0]
+
+        return {
+            "message": "First weighment saved successfully",
+            "record_id": record_id,
+            "ticket_number": ticket_number,
+            "tare_weight": data.tare_weight,
+            "status": "PENDING",
+        }
+
+    except IntegrityError:
+        handle_integrity_error(
+            connection,
+            "Unable to create weighment record",
+        )
+
+
+@router.put("/records/{ticket_number}/second-weight")
+def second_weight(
+    ticket_number: str,
+    data: SecondWeightRequest,
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    record = connection.execute(
+        select(records).where(
+            records.c.ticket_number == ticket_number
+        )
+    ).mappings().first()
+
+    if record is None:
+        raise HTTPException(
+            404,
+            "Weighment ticket not found",
+        )
+
+    if record["status"] == "COMPLETED":
+        raise HTTPException(
+            409,
+            "This ticket has already been completed",
+        )
+
+    net_weight = data.gross_weight - record["tare_weight"]
+
+    if net_weight < 0:
+        raise HTTPException(
+            400,
+            "Gross weight cannot be less than tare weight",
+        )
+
+    connection.execute(
+        update(records)
+        .where(records.c.ticket_number == ticket_number)
+        .values(
+            gross_weight=data.gross_weight,
             net_weight=net_weight,
-            status="COMPLETED"
+            status="COMPLETED",
         )
-        conn.execute(update_query)
-        conn.commit()
-        return {"Message": f"Record with ticket number {ticket_number} updated successfully!"}
+    )
 
-    except Exception as e:
-        return {"Message": f"Error occurred while updating record: {str(e)}"}
+    connection.commit()
+
+    return {
+        "message": "Second weighment completed successfully",
+        "ticket_number": ticket_number,
+        "tare_weight": record["tare_weight"],
+        "gross_weight": data.gross_weight,
+        "net_weight": net_weight,
+        "status": "COMPLETED",
+    }
+
+
+@router.get("/records")
+def get_records(
+    status_filter: str | None = None,
+    ticket_number: str | None = None,
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    query = select(records).order_by(
+        records.c.date_time.desc()
+    )
+
+    if status_filter:
+        normalized = status_filter.upper()
+
+        if normalized not in {"PENDING", "COMPLETED"}:
+            raise HTTPException(
+                400,
+                "Status must be PENDING or COMPLETED",
+            )
+
+        query = query.where(
+            records.c.status == normalized
+        )
+
+    if ticket_number:
+        query = query.where(
+            records.c.ticket_number == ticket_number
+        )
+
+    result = connection.execute(query).mappings().all()
+
+    return {"records": [dict(row) for row in result]}
+
+
+@router.get("/records/{ticket_number}")
+def get_record(
+    ticket_number: str,
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    record = connection.execute(
+        select(records).where(
+            records.c.ticket_number == ticket_number
+        )
+    ).mappings().first()
+
+    if record is None:
+        raise HTTPException(404, "Record not found")
+
+    return dict(record)
+
+@router.get("/dashboard")
+def dashboard(
+    connection=Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    total_records = connection.execute(
+        select(func.count()).select_from(records)
+    ).scalar_one()
+
+    pending_records = connection.execute(
+        select(func.count())
+        .select_from(records)
+        .where(records.c.status == "PENDING")
+    ).scalar_one()
+
+    completed_records = connection.execute(
+        select(func.count())
+        .select_from(records)
+        .where(records.c.status == "COMPLETED")
+    ).scalar_one()
+
+    total_net_weight = connection.execute(
+        select(func.coalesce(func.sum(records.c.net_weight), 0))
+    ).scalar_one()
+
+    return {
+        "total_records": total_records,
+        "pending_records": pending_records,
+        "completed_records": completed_records,
+        "total_net_weight": total_net_weight,
+    }
